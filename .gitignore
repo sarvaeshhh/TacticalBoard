@@ -24,3 +24,4 @@ dist-ssr
 *.sw?
 .qwen/
 QWEN.md
+.gstack/
