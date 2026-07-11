@@ -1,11 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Stage, Layer, Transformer, Line, Arrow, Group } from 'react-konva';
 import Konva from 'konva';
-import { MousePointer2, Pen, Move, RotateCcw, Eraser, Undo2, Redo2 } from 'lucide-react';
+import { MousePointer2, Pen, Move, RotateCcw, Eraser, Undo2, Redo2, LayoutTemplate, Sun, Moon } from 'lucide-react';
 import { Pitch } from './components/Pitch';
 import { PlayerNode } from './components/PlayerNode';
 import { TrashZone } from './components/TrashZone';
+import { FormationModal } from './components/FormationModal';
 import { BoardItem, ItemType, ToolMode, Drawing } from './types';
+import { Formation, createFormationItems } from './formations';
 import './global.css';
 
 // Virtual Board Resolution (Logic coordinates)
@@ -13,6 +15,59 @@ import './global.css';
 const VIRTUAL_WIDTH = 1050;
 const VIRTUAL_HEIGHT = 680;
 const TRASH_SIZE = 60;
+
+export type Theme = 'light' | 'dark';
+const THEME_STORAGE_KEY = 'theme';
+
+// Pure decision functions, kept outside the component so they're testable
+// independent of React rendering (see TODOS.md for adding a test framework).
+export function resolveInitialTheme(): Theme {
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
+  } catch {
+    // localStorage unavailable (private browsing, storage disabled, etc.) --
+    // fall through to system preference.
+  }
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+export function shouldConfirmReplace(items: BoardItem[], drawings: Drawing[]): boolean {
+  return items.length > 0 || drawings.length > 0;
+}
+
+// --- Shared toolbar button, collapses the ~8 near-duplicate button blocks
+// that used to be hand-styled individually (active/inactive/disabled states).
+interface ToolbarButtonProps {
+  onClick: () => void;
+  title: string;
+  active?: boolean;
+  disabled?: boolean;
+  variant?: 'default' | 'accent';
+  children: React.ReactNode;
+}
+
+const ToolbarButton: React.FC<ToolbarButtonProps> = ({ onClick, title, active, disabled, variant = 'default', children }) => {
+  const activeClasses = variant === 'accent'
+    ? 'bg-accent-fill text-app-bg shadow-lg'
+    : 'bg-accent-fill/15 text-accent-text';
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className={`w-11 h-11 flex items-center justify-center rounded-md transition-all duration-200 ${
+        disabled
+          ? 'text-text-secondary/40 cursor-not-allowed'
+          : active
+            ? activeClasses
+            : 'text-text-secondary hover:text-text-primary hover:bg-text-secondary/10'
+      }`}
+    >
+      {children}
+    </button>
+  );
+};
 
 const App: React.FC = () => {
   // --- State ---
@@ -27,6 +82,15 @@ const App: React.FC = () => {
   const [homeCount, setHomeCount] = useState(1);
   const [awayCount, setAwayCount] = useState(1);
   const [isTrashActive, setIsTrashActive] = useState(false);
+  const [isFormationModalOpen, setIsFormationModalOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(() => {
+    const initial = resolveInitialTheme();
+    // Set synchronously during the initial render, before any child mounts
+    // (e.g. TrashZone reads this via getComputedStyle on mount) -- doing this
+    // only in the useEffect below would race a Konva child's first paint.
+    document.documentElement.setAttribute('data-theme', initial);
+    return initial;
+  });
 
   // --- History State ---
   const [history, setHistory] = useState<{ items: BoardItem[], drawings: Drawing[] }[]>([
@@ -40,6 +104,23 @@ const App: React.FC = () => {
   const transformerRef = useRef<Konva.Transformer>(null);
   const isDrawing = useRef(false);
   const currentLineId = useRef<string | null>(null);
+
+  // --- Theme ---
+  // Side effects (DOM mutation + persistence) live here, not inside the
+  // setTheme updater below -- updater functions must stay pure since React
+  // may invoke them more than once (StrictMode, concurrent rendering).
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // best-effort persistence; theme still applies for this session
+    }
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
 
   // --- Orientation Lock and Responsive Logic ---
   useEffect(() => {
@@ -112,7 +193,7 @@ const App: React.FC = () => {
   const boardY = Math.max(0, (containerSize.height - VIRTUAL_HEIGHT * safeScale) / 2);
 
   // --- Helpers ---
-  const generateId = () => Math.random().toString(36).substr(2, 9);
+  const generateId = () => crypto.randomUUID();
 
   // Convert Screen Point to Virtual Point
   const getVirtualPoint = (stage: Konva.Stage) => {
@@ -149,6 +230,17 @@ const App: React.FC = () => {
     setToolMode(ToolMode.SELECT);
   };
 
+  const applyFormation = (formation: Formation) => {
+    const newItems = createFormationItems(formation, VIRTUAL_WIDTH, VIRTUAL_HEIGHT, generateId);
+    setItems(newItems);
+    setDrawings([]);
+    setSelectedId(null);
+    setHomeCount(formation.size + 1);
+    setAwayCount(formation.size + 1);
+    addToHistory(newItems, []);
+    setIsFormationModalOpen(false);
+  };
+
   const handleDragEnd = (id: string, e: Konva.KonvaEventObject<DragEvent>) => {
     // Trash Check: Need Absolute Position because Trash is in Screen Space
     const absPos = e.target.getAbsolutePosition();
@@ -166,9 +258,6 @@ const App: React.FC = () => {
       return;
     }
 
-    // Update state with Virtual Coordinates
-    // e.target.x() refers to the position relative to the parent Group (which is scaled).
-    // This matches our virtual coordinate system perfectly.
     // Update state with Virtual Coordinates
     // e.target.x() refers to the position relative to the parent Group (which is scaled).
     // This matches our virtual coordinate system perfectly.
@@ -271,7 +360,7 @@ const App: React.FC = () => {
   // --- Transformer Sync ---
   useEffect(() => {
     if (selectedId && transformerRef.current && stageRef.current) {
-      // We look for the node inside the stage. 
+      // We look for the node inside the stage.
       // Since we are scaling the Group, not the Stage, finding by ID works fine.
       const selectedNode = stageRef.current.findOne('.' + selectedId);
       if (selectedNode) {
@@ -284,134 +373,29 @@ const App: React.FC = () => {
   }, [selectedId, items]);
 
   return (
-    <div className="flex flex-col h-full bg-slate-900">
-      {/* --- Floating Top Bar --- */}
-      <div className="absolute top-2 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 md:gap-3 px-2 py-1 md:py-2 bg-slate-900/90 backdrop-blur-xl border border-slate-700/50 rounded-2xl shadow-2xl shadow-black/50 max-w-[95vw] overflow-x-auto no-scrollbar">
-
-        {/* Logo / Brand */}
-        <div className="flex items-center justify-center p-2 mr-1 bg-gradient-to-br from-slate-800 to-slate-900 rounded-xl border border-slate-700 shadow-inner group">
-          <svg className="w-6 h-6 text-emerald-500 transition-transform duration-500 group-hover:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M14 10l-2 1m0 0l-2-1m2 1v2.5M20 7l-2 1m2-1l-2-1m2 1v2.5M14 4l-2-1-2 1M4 7l2-1M4 7l2 1M4 7v2.5M12 21l-2-1m2 1l2-1m-2 1v-2.5M6 18l-2-1v-2.5M18 18l2-1v-2.5" />
-          </svg>
-        </div>
-
-        {/* Separator */}
-        <div className="w-px h-8 bg-slate-700/50 mx-1"></div>
-
-        {/* Main Tools Group */}
-        <div className="flex items-center gap-1 bg-slate-800/50 p-1 rounded-xl border border-slate-700/30">
-          <button
-            onClick={() => setToolMode(ToolMode.SELECT)}
-            className={`p-2.5 rounded-lg transition-all duration-200 relative group overflow-hidden ${toolMode === ToolMode.SELECT ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}
-            title="Select & Move"
-          >
-            <div className={`absolute inset-0 bg-gradient-to-tr from-white/10 to-transparent opacity-0 ${toolMode === ToolMode.SELECT ? 'opacity-100' : ''}`} />
-            <MousePointer2 size={20} className={`relative z-10 transition-transform duration-200 ${toolMode === ToolMode.SELECT ? 'scale-110' : 'group-hover:scale-110'}`} />
-          </button>
-
-          <button
-            onClick={() => setToolMode(ToolMode.PEN)}
-            className={`p-2.5 rounded-lg transition-all duration-200 relative group overflow-hidden ${toolMode === ToolMode.PEN ? 'bg-amber-500 text-slate-900 shadow-lg shadow-amber-500/20' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}
-            title="Freehand Draw"
-          >
-            <div className={`absolute inset-0 bg-gradient-to-tr from-white/20 to-transparent opacity-0 ${toolMode === ToolMode.PEN ? 'opacity-100' : ''}`} />
-            <Pen size={20} className={`relative z-10 transition-transform duration-200 ${toolMode === ToolMode.PEN ? 'scale-110' : 'group-hover:scale-110'}`} />
-          </button>
-
-          <button
-            onClick={() => setToolMode(ToolMode.ARROW)}
-            className={`p-2.5 rounded-lg transition-all duration-200 relative group overflow-hidden ${toolMode === ToolMode.ARROW ? 'bg-amber-500 text-slate-900 shadow-lg shadow-amber-500/20' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}
-            title="Draw Arrow"
-          >
-            <div className={`absolute inset-0 bg-gradient-to-tr from-white/20 to-transparent opacity-0 ${toolMode === ToolMode.ARROW ? 'opacity-100' : ''}`} />
-            <Move size={20} className={`relative z-10 transition-transform duration-200 ${toolMode === ToolMode.ARROW ? 'scale-110' : 'group-hover:scale-110'}`} />
-          </button>
-        </div>
-
-        {/* Separator */}
-        <div className="w-px h-8 bg-slate-700/50 mx-1"></div>
-
-        {/* Color Picker */}
-        <div className="flex items-center gap-2 px-2 py-1.5 bg-slate-800/50 rounded-xl border border-slate-700/30">
-          {['#fbbf24', '#ef4444', '#3b82f6', '#ffffff'].map(c => (
-            <button
-              key={c}
-              onClick={() => setDrawingColor(c)}
-              className={`w-6 h-6 rounded-full transition-all duration-300 ${drawingColor === c ? 'scale-125 ring-2 ring-white ring-offset-2 ring-offset-slate-900 shadow-lg' : 'hover:scale-110 opacity-70 hover:opacity-100'}`}
-              style={{ backgroundColor: c, boxShadow: drawingColor === c ? `0 0 10px ${c}` : 'none' }}
-              title={`Color: ${c}`}
-            />
-          ))}
-        </div>
-
-        {/* Separator */}
-        <div className="w-px h-8 bg-slate-700/50 mx-1"></div>
-
-        {/* Actions */}
-        <div className="flex items-center gap-1">
-          {/* Undo / Redo */}
-          <div className="flex items-center gap-0.5 mr-2 bg-slate-800/80 rounded-lg p-0.5 border border-slate-700/50">
-            <button
-              onClick={handleUndo}
-              disabled={historyStep === 0}
-              className={`p-2 rounded-md transition-all ${historyStep === 0 ? 'text-slate-600 cursor-not-allowed' : 'text-slate-300 hover:text-white hover:bg-slate-700'}`}
-              title="Undo"
-            >
-              <Undo2 size={18} />
-            </button>
-            <button
-              onClick={handleRedo}
-              disabled={historyStep === history.length - 1}
-              className={`p-2 rounded-md transition-all ${historyStep === history.length - 1 ? 'text-slate-600 cursor-not-allowed' : 'text-slate-300 hover:text-white hover:bg-slate-700'}`}
-              title="Redo"
-            >
-              <Redo2 size={18} />
-            </button>
-          </div>
-
-
-          <button
-            onClick={() => setDrawings([])}
-            className="p-2.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-xl transition-all duration-200 group relative overflow-hidden"
-            title="Clear Drawings"
-          >
-            <div className="absolute inset-0 bg-red-500/0 group-hover:bg-red-500/10 transition-colors duration-300" />
-            <Eraser size={20} className="relative z-10 transition-transform duration-300 group-hover:rotate-12" />
-          </button>
-          <button
-            onClick={() => { setItems([]); setDrawings([]); setHomeCount(1); setAwayCount(1); }}
-            className="p-2.5 text-slate-400 hover:text-white hover:bg-white/10 rounded-xl transition-all duration-200 group relative overflow-hidden"
-            title="Reset Board"
-          >
-            <div className="absolute inset-0 bg-white/0 group-hover:bg-white/5 transition-colors duration-300" />
-            <RotateCcw size={20} className="relative z-10 transition-transform duration-500 group-hover:-rotate-180" />
-          </button>
-        </div>
-
-      </div>
-
+    <div className="flex flex-col h-full bg-app-bg font-body">
       {/* --- Main Content --- */}
       <div className="flex-1 flex overflow-hidden relative">
 
-        {/* Floating Sidebar for Players */}
-        <div className="absolute left-3 top-1/2 -translate-y-1/2 z-40 flex flex-col space-y-3 bg-slate-900/90 backdrop-blur-xl p-3 rounded-2xl border border-slate-700/50 shadow-2xl shadow-black/50">
+        {/* Floating Sidebar for Players (bottom-left, thumb zone) */}
+        <div className="absolute left-3 bottom-3 z-40 flex flex-col space-y-3 bg-surface/90 backdrop-blur-xl p-3 rounded-lg border border-border shadow-2xl shadow-black/50 max-h-[70vh] overflow-y-auto">
           {/* Section Label */}
-          <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider text-center px-2">Players</div>
+          <div className="text-[11px] font-display font-semibold text-text-secondary uppercase tracking-widest text-center px-2">Squad</div>
 
           {/* Home Player Button */}
           <div className="relative group">
             <button
               onClick={() => addItem(ItemType.HOME_PLAYER)}
-              className="w-16 h-16 rounded-full bg-[#ef4444] hover:bg-[#f87171] shadow-lg flex items-center justify-center border-2 border-white/30 relative transition-all duration-200 hover:scale-105 active:scale-95 hover:shadow-red-500/60"
+              className="w-16 h-16 rounded-full bg-home hover:brightness-110 shadow-lg flex items-center justify-center border-2 border-white/30 relative transition-all duration-200 hover:scale-105 active:scale-95"
             >
-              <span className="font-bold text-white text-xl drop-shadow-md">{homeCount}</span>
+              <span className="font-display font-bold text-white text-xl drop-shadow-md">{homeCount}</span>
               <div className="absolute -bottom-1 -right-1 bg-white rounded-full p-1 shadow-md">
-                <svg className="w-3.5 h-3.5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                <svg className="w-3.5 h-3.5 text-home" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
                 </svg>
               </div>
             </button>
-            <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 bg-slate-800 text-white text-xs px-2 py-1 rounded-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg border border-slate-600 hidden md:block">
+            <div className="absolute left-full ml-2 bottom-1/2 translate-y-1/2 bg-surface text-text-primary text-xs px-2 py-1 rounded-sm whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg border border-border hidden md:block">
               Add Home Player
             </div>
           </div>
@@ -420,47 +404,47 @@ const App: React.FC = () => {
           <div className="relative group">
             <button
               onClick={() => addItem(ItemType.AWAY_PLAYER)}
-              className="w-16 h-16 rounded-full bg-[#3b82f6] hover:bg-[#60a5fa] shadow-lg flex items-center justify-center border-2 border-white/30 relative transition-all duration-200 hover:scale-105 active:scale-95 hover:shadow-blue-500/60"
+              className="w-16 h-16 rounded-full bg-away hover:brightness-110 shadow-lg flex items-center justify-center border-2 border-white/30 relative transition-all duration-200 hover:scale-105 active:scale-95"
             >
-              <span className="font-bold text-white text-xl drop-shadow-md">{awayCount}</span>
+              <span className="font-display font-bold text-white text-xl drop-shadow-md">{awayCount}</span>
               <div className="absolute -bottom-1 -right-1 bg-white rounded-full p-1 shadow-md">
-                <svg className="w-3.5 h-3.5 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                <svg className="w-3.5 h-3.5 text-away" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
                 </svg>
               </div>
             </button>
-            <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 bg-slate-800 text-white text-xs px-2 py-1 rounded-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg border border-slate-600 hidden md:block">
+            <div className="absolute left-full ml-2 bottom-1/2 translate-y-1/2 bg-surface text-text-primary text-xs px-2 py-1 rounded-sm whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg border border-border hidden md:block">
               Add Away Player
             </div>
           </div>
 
           {/* Divider */}
-          <div className="h-px bg-gradient-to-r from-transparent via-slate-500/50 to-transparent my-1"></div>
+          <div className="h-px bg-border my-1"></div>
 
           {/* Ball Button */}
           <div className="relative group">
             <button
               onClick={() => addItem(ItemType.BALL)}
-              className="w-16 h-16 rounded-full bg-white hover:bg-slate-100 shadow-lg flex items-center justify-center border-2 border-slate-900 relative transition-all duration-200 hover:scale-105 active:scale-95 hover:shadow-xl"
+              className="w-16 h-16 rounded-full bg-neutral hover:bg-slate-100 shadow-lg flex items-center justify-center border-2 border-slate-900 relative transition-all duration-200 hover:scale-105 active:scale-95 hover:shadow-xl"
             >
               {/* Ball with exact same appearance as on pitch */}
               <div className="w-11 h-11 rounded-full border-[3px] border-black relative">
                 <div className="absolute inset-0 bg-white"></div>
               </div>
-              <div className="absolute -bottom-1 -right-1 bg-emerald-500 rounded-full p-1 shadow-md">
-                <svg className="w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+              <div className="absolute -bottom-1 -right-1 bg-accent-fill rounded-full p-1 shadow-md">
+                <svg className="w-3.5 h-3.5 text-app-bg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
                 </svg>
               </div>
             </button>
-            <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 bg-slate-800 text-white text-xs px-2 py-1 rounded-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg border border-slate-600 hidden md:block">
+            <div className="absolute left-full ml-2 bottom-1/2 translate-y-1/2 bg-surface text-text-primary text-xs px-2 py-1 rounded-sm whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg border border-border hidden md:block">
               Add Ball
             </div>
           </div>
         </div>
 
         {/* Canvas Area */}
-        <div ref={containerRef} className="flex-1 bg-slate-900 relative touch-none cursor-crosshair">
+        <div ref={containerRef} className="flex-1 bg-app-bg relative touch-none cursor-crosshair">
           <Stage
             ref={stageRef}
             width={containerSize.width}
@@ -472,8 +456,8 @@ const App: React.FC = () => {
             onTouchMove={handleStageMouseMove}
             onTouchEnd={handleStageMouseUp}
           >
-            {/* 
-                Game World Group 
+            {/*
+                Game World Group
                 This group contains the pitch, players, and drawings.
                 It is scaled and positioned to fit the screen.
             */}
@@ -536,7 +520,7 @@ const App: React.FC = () => {
                   </Group>
                 ))}
 
-                {/* Transformer acts on nodes inside this group, so it inherits the scale automatically? 
+                {/* Transformer acts on nodes inside this group, so it inherits the scale automatically?
                         Konva Transformer usually attaches to the node. If the node is scaled, transformer handles it.
                     */}
                 <Transformer
@@ -569,16 +553,102 @@ const App: React.FC = () => {
           {/* Helper Overlay */}
           {items.length === 0 && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="bg-slate-900/60 text-white p-4 rounded-xl backdrop-blur-md border border-slate-700 shadow-2xl">
-                <p className="text-center font-bold text-lg">Welcome to TacticalBoard Pro</p>
-                <p className="text-center text-sm text-slate-300 mt-2">1. Add players using the left buttons.</p>
-                <p className="text-center text-sm text-slate-300">2. Select "Pen" or "Arrow" to draw.</p>
-                <p className="text-center text-sm text-slate-300">3. Drag players to the trash bin to delete.</p>
+              <div className="bg-surface/80 text-text-primary p-4 rounded-lg backdrop-blur-md border border-border shadow-2xl">
+                <p className="text-center font-display font-bold text-lg">Add players to begin</p>
+                <p className="text-center text-sm text-text-secondary mt-2">Tap Home, Away, or Ball below — or open Formations for an instant lineup.</p>
               </div>
             </div>
           )}
         </div>
       </div>
+
+      {/* --- Floating Bottom Bar (thumb zone) --- */}
+      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 md:gap-3 px-2 py-1 md:py-2 bg-surface/90 backdrop-blur-xl border border-border rounded-lg shadow-2xl shadow-black/50 max-w-[95vw] overflow-x-auto no-scrollbar">
+
+        {/* Brand */}
+        <div className="flex items-center gap-2 px-3 py-1.5 mr-1">
+          <div className="w-2 h-2 rounded-full bg-accent-fill"></div>
+          <span className="font-display text-sm font-bold tracking-wider text-accent-text uppercase">Tactics</span>
+        </div>
+
+        {/* Separator */}
+        <div className="w-px h-8 bg-border mx-1"></div>
+
+        {/* Main Tools Group */}
+        <div className="flex items-center gap-1 bg-text-secondary/5 p-1 rounded-md border border-border">
+          <ToolbarButton onClick={() => setToolMode(ToolMode.SELECT)} title="Select & Move" active={toolMode === ToolMode.SELECT} variant="accent">
+            <MousePointer2 size={20} />
+          </ToolbarButton>
+          <ToolbarButton onClick={() => setToolMode(ToolMode.PEN)} title="Freehand Draw" active={toolMode === ToolMode.PEN} variant="accent">
+            <Pen size={20} />
+          </ToolbarButton>
+          <ToolbarButton onClick={() => setToolMode(ToolMode.ARROW)} title="Draw Arrow" active={toolMode === ToolMode.ARROW} variant="accent">
+            <Move size={20} />
+          </ToolbarButton>
+        </div>
+
+        {/* Separator */}
+        <div className="w-px h-8 bg-border mx-1"></div>
+
+        {/* Formations */}
+        <ToolbarButton onClick={() => setIsFormationModalOpen(true)} title="Formations">
+          <LayoutTemplate size={20} />
+        </ToolbarButton>
+
+        {/* Separator */}
+        <div className="w-px h-8 bg-border mx-1"></div>
+
+        {/* Color Picker */}
+        <div className="flex items-center gap-2 px-2 py-1.5 bg-text-secondary/5 rounded-md border border-border">
+          {['#fbbf24', '#ef4444', '#3b82f6', '#ffffff'].map(c => (
+            <button
+              key={c}
+              onClick={() => setDrawingColor(c)}
+              className={`w-7 h-7 rounded-full transition-all duration-300 ${drawingColor === c ? 'scale-125 ring-2 ring-white ring-offset-2 ring-offset-surface shadow-lg' : 'hover:scale-110 opacity-70 hover:opacity-100'}`}
+              style={{ backgroundColor: c, boxShadow: drawingColor === c ? `0 0 10px ${c}` : 'none' }}
+              title={`Color: ${c}`}
+            />
+          ))}
+        </div>
+
+        {/* Separator */}
+        <div className="w-px h-8 bg-border mx-1"></div>
+
+        {/* Actions */}
+        <div className="flex items-center gap-1">
+          {/* Undo / Redo */}
+          <div className="flex items-center gap-0.5 mr-2 bg-text-secondary/5 rounded-md p-0.5 border border-border">
+            <ToolbarButton onClick={handleUndo} title="Undo" disabled={historyStep === 0}>
+              <Undo2 size={20} />
+            </ToolbarButton>
+            <ToolbarButton onClick={handleRedo} title="Redo" disabled={historyStep === history.length - 1}>
+              <Redo2 size={20} />
+            </ToolbarButton>
+          </div>
+
+          <ToolbarButton onClick={() => setDrawings([])} title="Clear Drawings">
+            <Eraser size={20} />
+          </ToolbarButton>
+          <ToolbarButton onClick={() => { setItems([]); setDrawings([]); setHomeCount(1); setAwayCount(1); }} title="Reset Board">
+            <RotateCcw size={20} />
+          </ToolbarButton>
+
+          {/* Separator */}
+          <div className="w-px h-8 bg-border mx-1"></div>
+
+          <ToolbarButton onClick={toggleTheme} title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}>
+            {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
+          </ToolbarButton>
+        </div>
+
+      </div>
+
+      <FormationModal
+        isOpen={isFormationModalOpen}
+        onClose={() => setIsFormationModalOpen(false)}
+        onApply={applyFormation}
+        hasContent={shouldConfirmReplace(items, drawings)}
+      />
     </div>
   );
 };

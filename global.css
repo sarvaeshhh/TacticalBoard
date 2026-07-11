@@ -1,3 +1,51 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import '@fontsource/rajdhani/latin-600.css';
+@import '@fontsource/rajdhani/latin-700.css';
+@import '@fontsource/inter/latin-400.css';
+@import '@fontsource/inter/latin-500.css';
+@import '@fontsource/inter/latin-600.css';
+
+@import 'tailwindcss';
+
+/*
+  Pitch Neon design tokens (dark = default). Colors/radius are overridden
+  under [data-theme="light"] below -- everything referencing these via
+  Tailwind utilities (bg-surface, rounded-lg, font-display, etc.) picks up
+  the swap automatically without a `dark:` variant anywhere.
+*/
+@theme {
+  --color-app-bg: #0a0e12;
+  --color-surface: #111820;
+  --color-border: rgba(163, 255, 102, 0.2);
+  --color-accent-fill: #a3ff66;
+  --color-accent-text: #a3ff66;
+  --color-home: #ef4444;
+  --color-away: #3b82f6;
+  --color-neutral: #ffffff;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #9aa5b1;
+
+  --color-trash-idle-fill: rgba(17, 24, 32, 0.6);
+  --color-trash-active-fill: rgba(255, 59, 107, 0.35);
+  --color-trash-active-border: #ff3b6b;
+  --color-trash-icon: #9aa5b1;
+
+  --radius-lg: 20px;
+  --radius-md: 10px;
+  --radius-sm: 6px;
+
+  --font-display: 'Rajdhani', sans-serif;
+  --font-body: 'Inter', sans-serif;
+}
+
+[data-theme='light'] {
+  --color-app-bg: #f4f6f4;
+  --color-surface: #ffffff;
+  --color-border: rgba(63, 107, 22, 0.18);
+  --color-accent-text: #3f6b16;
+  --color-text-primary: #14181c;
+  --color-text-secondary: #5b6570;
+
+  --color-trash-idle-fill: rgba(255, 255, 255, 0.7);
+  --color-trash-active-fill: rgba(255, 59, 107, 0.25);
+  --color-trash-icon: #5b6570;
+}
