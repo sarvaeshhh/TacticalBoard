@@ -3,7 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <!-- viewport-fit=cover exposes env(safe-area-inset-*) so the bottom toolbar
+         can clear the home indicator / notch. user-scalable=no is deliberate:
+         this is a canvas drawing app and accidental pinch-zoom breaks strokes. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>TacticalBoard Pro</title>
     <style>
       /* Prevent pull-to-refresh on mobile */
@@ -13,7 +16,9 @@
       }
     </style>
   </head>
-  <body class="bg-slate-900 text-white h-screen w-screen overflow-hidden">
+  <!-- h-dvh, not h-screen: 100vh ignores mobile browser chrome and makes the
+       board jump as the address bar shows/hides. -->
+  <body class="bg-slate-900 text-white h-dvh w-screen overflow-hidden">
     <div id="root" class="h-full w-full"></div>
     <script type="module" src="/index.tsx"></script>
   </body>

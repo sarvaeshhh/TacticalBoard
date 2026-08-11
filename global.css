@@ -37,6 +37,18 @@
   --font-body: 'Inter', sans-serif;
 }
 
+/*
+  Horizontal chip rows (formation size picker on narrow screens) scroll, but a
+  native scrollbar under a 44px touch row looks broken. This utility was
+  referenced by the toolbar before it was ever defined -- defining it here.
+*/
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 [data-theme='light'] {
   --color-app-bg: #f4f6f4;
   --color-surface: #ffffff;

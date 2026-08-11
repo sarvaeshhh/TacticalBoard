@@ -25,15 +25,24 @@ export const Pitch: React.FC<PitchProps> = ({ width, height }) => {
 
   return (
     <Group>
-      {/* Grass Background */}
+      {/* Grass Background. The only listening shape in here -- App matches on
+          this name to clear the selection when you tap empty pitch. */}
       <Rect
+        name="pitch-bg"
         x={0}
         y={0}
         width={width}
         height={height}
         fill="#2e8b57" // SeaGreen
       />
-      
+
+      {/*
+        Markings are decorative and must not swallow the tap that reaches
+        pitch-bg above. Note the stripe rects below use fill="transparent",
+        which Konva still treats as a fill and therefore as a hit region --
+        listening={false} on the wrapper is what actually keeps them inert.
+      */}
+      <Group listening={false}>
       {/* Striped Grass Effect */}
       {[...Array(10)].map((_, i) => (
         <Rect
@@ -144,6 +153,7 @@ export const Pitch: React.FC<PitchProps> = ({ width, height }) => {
           clipFunc={(ctx) => ctx.rect(width - padding - 30, padding, 30, 30)} />
         <Circle x={width - padding} y={height - padding} radius={15} stroke={lineColor} strokeWidth={lineWidth}
           clipFunc={(ctx) => ctx.rect(width - padding - 30, height - padding - 30, 30, 30)} />
+      </Group>
       </Group>
 
     </Group>

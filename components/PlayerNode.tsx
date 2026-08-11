@@ -1,7 +1,11 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef } from 'react';
 import { Group, Circle, Text, RegularPolygon } from 'react-konva';
 import Konva from 'konva';
 import { BoardItem, ItemType, ToolMode } from '../types';
+
+// Screen-space touch minimum (44px diameter). A player is only 20 virtual units
+// across, which at phone scale renders ~23px -- far too small to grab.
+const MIN_TOUCH_RADIUS = 22;
 
 interface PlayerNodeProps {
   item: BoardItem;
@@ -10,6 +14,10 @@ interface PlayerNodeProps {
   onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void;
   onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => void;
   toolMode: ToolMode;
+  /** Current board scale, used to size the hit area in screen pixels. */
+  scale: number;
+  /** Board rotation in degrees, counter-rotated out of the jersey number. */
+  boardRotation: number;
 }
 
 export const PlayerNode: React.FC<PlayerNodeProps> = ({
@@ -19,9 +27,10 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
   onDragEnd,
   onDragMove,
   toolMode,
+  scale,
+  boardRotation,
 }) => {
   const shapeRef = useRef<Konva.Group>(null);
-  const trRef = useRef<Konva.Transformer>(null);
 
   // Colors based on type
   const getFill = () => {
@@ -43,15 +52,12 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
      return 20; // Virtual units
   }
 
-  useEffect(() => {
-    if (isSelected && trRef.current && shapeRef.current) {
-      trRef.current.nodes([shapeRef.current]);
-      trRef.current.getLayer()?.batchDraw();
-    }
-  }, [isSelected]);
-
   const radius = getRadius();
   const fontSize = 18;
+
+  // Grow the hit area (not the visible body) so the token is always at least
+  // 44px across on screen, however far down the board is scaled.
+  const hitRadius = Math.max(radius, MIN_TOUCH_RADIUS / scale);
 
   return (
     <>
@@ -67,7 +73,13 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
         onDragEnd={onDragEnd}
         onDragMove={onDragMove}
       >
-        {/* Direction Indicator (Triangle) */}
+        {/* Invisible touch target. "transparent" is still a fill as far as
+            Konva's hit graph is concerned, so this registers hits while
+            painting nothing. */}
+        <Circle radius={hitRadius} fill="transparent" />
+
+        {/* Direction Indicator (Triangle) -- rotates with the pitch, which is
+            what you want: it points somewhere on the field, not on the screen. */}
         {item.type !== ItemType.BALL && (
             <RegularPolygon
                 sides={3}
@@ -91,21 +103,25 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
           shadowOffsetY={2}
         />
         
-        {/* Jersey Number */}
+        {/* Jersey Number. Counter-rotated against the board so numbers stay
+            upright when the pitch is drawn vertically in portrait -- the text
+            box is centred on the origin, so rotating about it stays centred. */}
         {item.number && (
-          <Text
-            text={item.number.toString()}
-            fontSize={fontSize}
-            fontStyle="bold"
-            fill="white"
-            x={-radius}
-            y={-radius}
-            width={radius * 2}
-            height={radius * 2}
-            align="center"
-            verticalAlign="middle"
-            listening={false}
-          />
+          <Group rotation={-boardRotation} listening={false}>
+            <Text
+              text={item.number.toString()}
+              fontSize={fontSize}
+              fontStyle="bold"
+              fill="white"
+              x={-radius}
+              y={-radius}
+              width={radius * 2}
+              height={radius * 2}
+              align="center"
+              verticalAlign="middle"
+              listening={false}
+            />
+          </Group>
         )}
       </Group>
     </>

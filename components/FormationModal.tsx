@@ -61,7 +61,7 @@ export const FormationModal: React.FC<FormationModalProps> = ({ isOpen, onClose,
       onClick={onClose}
     >
       <div
-        className="bg-surface border border-border rounded-lg shadow-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto flex flex-row font-body"
+        className="bg-surface border border-border rounded-lg shadow-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto flex flex-col sm:flex-row font-body"
         onClick={(e) => e.stopPropagation()}
       >
         {confirmingFormation ? (
@@ -89,16 +89,18 @@ export const FormationModal: React.FC<FormationModalProps> = ({ isOpen, onClose,
           </div>
         ) : (
           <>
-            {/* Left column: team size */}
-            <div className="w-20 shrink-0 flex flex-col gap-2 p-3 border-r border-border">
-              <div className="text-[11px] font-display font-semibold text-text-secondary uppercase tracking-widest text-center mb-1">
+            {/* Team size. A vertical rail beside the variants on tablet and up;
+                a horizontal scrolling chip row above them on a narrow phone,
+                where an 80px fixed rail eats a quarter of the width. */}
+            <div className="shrink-0 flex flex-row sm:flex-col gap-2 p-3 border-b sm:border-b-0 sm:border-r border-border sm:w-20 overflow-x-auto no-scrollbar">
+              <div className="hidden sm:block text-[11px] font-display font-semibold text-text-secondary uppercase tracking-widest text-center mb-1">
                 Size
               </div>
               {SIZES.map((size) => (
                 <button
                   key={size}
                   onClick={() => setSelectedSize(size)}
-                  className={`min-w-11 min-h-11 rounded-md font-display font-bold transition-all duration-200 ${
+                  className={`min-w-11 min-h-11 shrink-0 px-3 sm:px-0 rounded-md font-display font-bold transition-all duration-200 ${
                     selectedSize === size
                       ? 'bg-accent-fill text-app-bg shadow-lg'
                       : 'text-text-secondary hover:text-text-primary hover:bg-text-secondary/10 bg-text-secondary/5'
