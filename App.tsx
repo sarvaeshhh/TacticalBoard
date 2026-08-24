@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Stage, Layer, Transformer, Line, Arrow, Group } from 'react-konva';
+import { Stage, Layer, Line, Arrow, Group } from 'react-konva';
 import Konva from 'konva';
 import { MousePointer2, Pen, Move, RotateCcw, Eraser, Undo2, Redo2, LayoutTemplate, Sun, Moon, MoreHorizontal } from 'lucide-react';
 import { Pitch } from './components/Pitch';
@@ -27,10 +27,6 @@ const COMPACT_WIDTH = 640;
 
 const TRASH_SIZE = 60;
 const TRASH_SIZE_COMPACT = 56;
-
-// Screen-space touch minimum (44px diameter = 22px radius) that canvas objects
-// must meet regardless of how far the board is scaled down.
-const MIN_TOUCH_RADIUS = 22;
 
 // Pen strokes are decimated to points at least this far apart in virtual units.
 // touchmove fires at 60-120Hz and every event re-maps the whole drawings array.
@@ -189,7 +185,6 @@ const App: React.FC = () => {
   const stageRef = useRef<Konva.Stage>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const boardGroupRef = useRef<Konva.Group>(null);
-  const transformerRef = useRef<Konva.Transformer>(null);
   const isDrawing = useRef(false);
   const currentLineId = useRef<string | null>(null);
 
@@ -355,6 +350,15 @@ const App: React.FC = () => {
     setIsTrashActive(isOverTrash(e.target.getAbsolutePosition()));
   };
 
+  // Rotation itself is applied imperatively to the Konva node while the
+  // rotate-ring drag is in progress (see PlayerNode) -- this only commits the
+  // final angle to React state once the gesture ends.
+  const handleRotateEnd = (id: string, rotation: number) => {
+    const newItems = items.map((item) => (item.id === id ? { ...item, rotation } : item));
+    setItems(newItems);
+    addToHistory(newItems, drawings);
+  };
+
   // --- Drawing Logic ---
   const handleStageMouseDown = (e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
     const stage = e.target.getStage();
@@ -430,21 +434,6 @@ const App: React.FC = () => {
       addToHistory(items, drawings); // Save state after drawing finishes
     }
   };
-
-  // --- Transformer Sync ---
-  useEffect(() => {
-    if (selectedId && transformerRef.current && stageRef.current) {
-      // We look for the node inside the stage.
-      // Since we are scaling the Group, not the Stage, finding by ID works fine.
-      const selectedNode = stageRef.current.findOne('.' + selectedId);
-      if (selectedNode) {
-        transformerRef.current.nodes([selectedNode]);
-        transformerRef.current.getLayer()?.batchDraw();
-      } else {
-        transformerRef.current.nodes([]);
-      }
-    }
-  }, [selectedId, items]);
 
   // --- Toolbar clusters ---
   // Defined once and rendered in two places (inline in the bar on large screens,
@@ -561,42 +550,23 @@ const App: React.FC = () => {
 
               {/* Players */}
               {items.map((item) => (
-                <Group
+                <PlayerNode
                   key={item.id}
-                  name={item.id} // Used for Transformer finding
-                >
-                  <PlayerNode
-                    item={item}
-                    isSelected={item.id === selectedId}
-                    onSelect={() => {
-                      if (toolMode === ToolMode.SELECT) {
-                        setSelectedId(item.id);
-                      }
-                    }}
-                    onDragEnd={(e) => handleDragEnd(item.id, e)}
-                    onDragMove={handleDragMove}
-                    toolMode={toolMode}
-                    scale={safeScale}
-                    boardRotation={boardRotation}
-                  />
-                </Group>
+                  item={item}
+                  isSelected={item.id === selectedId}
+                  onSelect={() => {
+                    if (toolMode === ToolMode.SELECT) {
+                      setSelectedId(item.id);
+                    }
+                  }}
+                  onDragEnd={(e) => handleDragEnd(item.id, e)}
+                  onDragMove={handleDragMove}
+                  onRotateEnd={handleRotateEnd}
+                  toolMode={toolMode}
+                  scale={safeScale}
+                  boardRotation={boardRotation}
+                />
               ))}
-
-              {/* Transformer lives inside the scaled group, so anchor sizes are
-                  in virtual units -- divide by the scale to keep them a fixed,
-                  touchable size on screen. */}
-              <Transformer
-                ref={transformerRef}
-                boundBoxFunc={(oldBox, newBox) => {
-                  if (newBox.width < 5 || newBox.height < 5) return oldBox;
-                  return newBox;
-                }}
-                enabledAnchors={['top-left', 'top-right', 'bottom-left', 'bottom-right']}
-                rotateEnabled={true}
-                resizeEnabled={false} // Keep players constant size
-                anchorSize={MIN_TOUCH_RADIUS / safeScale}
-                rotateAnchorOffset={30 / safeScale}
-              />
             </Group>
           </Layer>
 
