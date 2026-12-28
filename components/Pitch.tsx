@@ -1,5 +1,5 @@
 import React from 'react';
-import { Rect, Circle, Line, Group } from 'react-konva';
+import { Rect, Circle, Line, Group, Arc } from 'react-konva';
 
 interface PitchProps {
   width: number;
@@ -145,14 +145,22 @@ export const Pitch: React.FC<PitchProps> = ({ width, height }) => {
 
       {/* Corner Arcs */}
       <Group>
-        <Circle x={padding} y={padding} radius={15} stroke={lineColor} strokeWidth={lineWidth} 
-          clipFunc={(ctx) => ctx.rect(padding, padding, 30, 30)} />
-        <Circle x={padding} y={height - padding} radius={15} stroke={lineColor} strokeWidth={lineWidth}
-          clipFunc={(ctx) => ctx.rect(padding, height - padding - 30, 30, 30)} />
-        <Circle x={width - padding} y={padding} radius={15} stroke={lineColor} strokeWidth={lineWidth}
-          clipFunc={(ctx) => ctx.rect(width - padding - 30, padding, 30, 30)} />
-        <Circle x={width - padding} y={height - padding} radius={15} stroke={lineColor} strokeWidth={lineWidth}
-          clipFunc={(ctx) => ctx.rect(width - padding - 30, height - padding - 30, 30, 30)} />
+        {[
+          { x: padding, y: padding, rotation: 0 },
+          { x: width - padding, y: padding, rotation: 90 },
+          { x: width - padding, y: height - padding, rotation: 180 },
+          { x: padding, y: height - padding, rotation: 270 },
+        ].map((corner) => (
+          <Arc
+            key={corner.rotation}
+            {...corner}
+            angle={90}
+            innerRadius={15}
+            outerRadius={15}
+            stroke={lineColor}
+            strokeWidth={lineWidth}
+          />
+        ))}
       </Group>
       </Group>
 

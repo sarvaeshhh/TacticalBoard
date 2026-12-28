@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { Group, Circle, Text, RegularPolygon } from 'react-konva';
 import Konva from 'konva';
 import { BoardItem, ItemType, ToolMode } from '../types';
@@ -11,6 +11,7 @@ interface PlayerNodeProps {
   item: BoardItem;
   isSelected: boolean;
   onSelect: () => void;
+  onDragStart: () => void;
   onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void;
   onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => void;
   /** Committed once a rotate-ring drag ends (mouseup/touchend). */
@@ -18,7 +19,7 @@ interface PlayerNodeProps {
   toolMode: ToolMode;
   /** Current board scale, used to size the hit area in screen pixels. */
   scale: number;
-  /** Board rotation in degrees, counter-rotated out of the jersey number. */
+  /** Board rotation in degrees, counter-rotated out of the token so it stays upright. */
   boardRotation: number;
 }
 
@@ -26,6 +27,7 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
   item,
   isSelected,
   onSelect,
+  onDragStart,
   onDragEnd,
   onDragMove,
   onRotateEnd,
@@ -34,6 +36,8 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
   boardRotation,
 }) => {
   const shapeRef = useRef<Konva.Group>(null);
+  const facingRef = useRef<Konva.Group>(null);
+  const ringRef = useRef<Konva.Circle>(null);
   // Holds the stage a rotate gesture is in progress on, so we can always tear
   // down its listeners -- on pointerup, or on unmount if the player is
   // deleted (e.g. dragged to trash) mid-rotation.
@@ -45,10 +49,20 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
     };
   }, []);
 
+  // The ring is a sibling of the draggable Group, so Konva doesn't carry it
+  // along: item.x/y only change when the drag is committed. Follow by hand.
+  const syncRing = () => {
+    if (shapeRef.current) ringRef.current?.position(shapeRef.current.position());
+  };
+
+  // Starting a drag also selects the player, so the ring can mount when the
+  // token has already left item.x/y.
+  useLayoutEffect(syncRing, [isSelected, toolMode]);
+
   // Ring is grabbed anywhere along its circumference and dragged like a dial:
   // rotation tracks the pointer's angle around the player's center directly,
   // no handle to aim for. Konva's own draggable only translates a node's x/y,
-  // so this is done by hand -- imperative rotation on shapeRef while
+  // so this is done by hand -- imperative rotation on facingRef while
   // dragging (matching how translate-drag already bypasses React until
   // commit), committed to React state only on release.
   const handleRingPointerDown = (e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
@@ -57,10 +71,11 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
 
     const stage = e.target.getStage();
     const parent = e.target.getParent();
-    const shape = shapeRef.current;
-    if (!stage || !parent || !shape) return;
+    const facing = facingRef.current;
+    if (!stage || !parent || !facing) return;
 
     rotatingStageRef.current = stage;
+    let rotation = item.rotation;
 
     const applyRotation = () => {
       const pos = parent.getRelativePointerPosition();
@@ -68,9 +83,9 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
       const dx = pos.x - item.x;
       const dy = pos.y - item.y;
       // 0deg = triangle points up (-y); Konva rotation is clockwise-positive.
-      const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 360;
-      shape.rotation(deg);
-      shape.getLayer()?.batchDraw();
+      rotation = ((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 360;
+      facing.rotation(rotation + boardRotation);
+      facing.getLayer()?.batchDraw();
     };
 
     applyRotation();
@@ -78,7 +93,7 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
     stage.on('mouseup.rotate touchend.rotate', () => {
       stage.off('.rotate');
       rotatingStageRef.current = null;
-      onRotateEnd(item.id, shape.rotation());
+      onRotateEnd(item.id, rotation);
     });
   };
 
@@ -123,13 +138,21 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
         ref={shapeRef}
         x={item.x}
         y={item.y}
-        rotation={item.rotation}
+        // Cancels the board's quarter-turn, so everything in here is upright on
+        // screen. Only the direction indicator below turns with the player.
+        rotation={-boardRotation}
         draggable={toolMode === ToolMode.SELECT}
         onClick={onSelect}
         onTap={onSelect}
-        onDragStart={onSelect}
+        onDragStart={() => {
+          onSelect();
+          onDragStart();
+        }}
         onDragEnd={onDragEnd}
-        onDragMove={onDragMove}
+        onDragMove={(e) => {
+          syncRing();
+          onDragMove(e);
+        }}
       >
         {/* Invisible touch target. "transparent" is still a fill as far as
             Konva's hit graph is concerned, so this registers hits while
@@ -139,14 +162,21 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
         {/* Direction Indicator (Triangle) -- rotates with the pitch, which is
             what you want: it points somewhere on the field, not on the screen. */}
         {item.type !== ItemType.BALL && (
+          <Group ref={facingRef} rotation={item.rotation + boardRotation}>
             <RegularPolygon
-                sides={3}
-                radius={radius + 6}
-                fill="rgba(255,255,255,0.4)"
-                y={-(radius + 4)}
-                rotation={0}
+              sides={3}
+              radius={radius + 6}
+              fill="rgba(255,255,255,0.4)"
+              y={-(radius + 4)}
             />
+          </Group>
         )}
+
+        {/* Drop shadow, faked with a plain circle. Don't use Konva's shadow*
+            props here: on a shape with both fill and stroke they make Konva
+            copy a full-stage buffer canvas per player, per frame, which is
+            what made dragging lag on phones. */}
+        <Circle radius={radius + 2.5} x={1.5} y={1.5} fill="rgba(0,0,0,0.2)" listening={false} />
 
         {/* Main Body */}
         <Circle
@@ -154,32 +184,23 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
           fill={getFill()}
           stroke={getStroke()}
           strokeWidth={3}
-          shadowColor="black"
-          shadowBlur={5}
-          shadowOpacity={0.3}
-          shadowOffsetX={2}
-          shadowOffsetY={2}
         />
-        
-        {/* Jersey Number. Counter-rotated against the board so numbers stay
-            upright when the pitch is drawn vertically in portrait -- the text
-            box is centred on the origin, so rotating about it stays centred. */}
+
+        {/* Jersey Number */}
         {item.number && (
-          <Group rotation={-boardRotation} listening={false}>
-            <Text
-              text={item.number.toString()}
-              fontSize={fontSize}
-              fontStyle="bold"
-              fill="white"
-              x={-radius}
-              y={-radius}
-              width={radius * 2}
-              height={radius * 2}
-              align="center"
-              verticalAlign="middle"
-              listening={false}
-            />
-          </Group>
+          <Text
+            text={item.number.toString()}
+            fontSize={fontSize}
+            fontStyle="bold"
+            fill="white"
+            x={-radius}
+            y={-radius}
+            width={radius * 2}
+            height={radius * 2}
+            align="center"
+            verticalAlign="middle"
+            listening={false}
+          />
         )}
       </Group>
 
@@ -189,6 +210,7 @@ export const PlayerNode: React.FC<PlayerNodeProps> = ({
           dial. Balls don't face anywhere. */}
       {isSelected && item.type !== ItemType.BALL && toolMode === ToolMode.SELECT && (
         <Circle
+          ref={ringRef}
           x={item.x}
           y={item.y}
           radius={ringRadius}

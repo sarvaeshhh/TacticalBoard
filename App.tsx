@@ -29,8 +29,20 @@ const TRASH_SIZE = 60;
 const TRASH_SIZE_COMPACT = 56;
 
 // Pen strokes are decimated to points at least this far apart in virtual units.
-// touchmove fires at 60-120Hz and every event re-maps the whole drawings array.
+// touchmove fires at 60-120Hz, far denser than a smooth line needs.
 const MIN_POINT_DISTANCE = 4;
+
+// An arrow shorter than its own head is a stray tap, not an arrow.
+const MIN_ARROW_LENGTH = 15;
+
+// One undo step. The jersey counters are part of it so that undoing a reset
+// doesn't start handing out numbers that are already on the pitch.
+interface Snapshot {
+  items: BoardItem[];
+  drawings: Drawing[];
+  homeCount: number;
+  awayCount: number;
+}
 
 export type Theme = 'light' | 'dark';
 const THEME_STORAGE_KEY = 'theme';
@@ -50,6 +62,14 @@ export function resolveInitialTheme(): Theme {
 
 export function shouldConfirmReplace(items: BoardItem[], drawings: Drawing[]): boolean {
   return items.length > 0 || drawings.length > 0;
+}
+
+// A tap in pen/arrow mode shouldn't leave a mark behind.
+export function isStrokeVisible(stroke: Drawing): boolean {
+  const p = stroke.points;
+  if (p.length < 4) return false;
+  if (stroke.tool !== ToolMode.ARROW) return true;
+  return Math.hypot(p[2] - p[0], p[3] - p[1]) >= MIN_ARROW_LENGTH;
 }
 
 // Chooses between drawing the board landscape or rotated a quarter turn, by
@@ -77,6 +97,8 @@ export function computeBoardLayout(containerWidth: number, containerHeight: numb
   return {
     rotated,
     safeScale,
+    drawnRight: (containerWidth + drawnWidth) / 2,
+    drawnBottom: (containerHeight + drawnHeight) / 2,
     boardRotation: rotated ? -90 : 0,
     boardX: (containerWidth - drawnWidth) / 2,
     boardY: (containerHeight - drawnHeight) / 2 + (rotated ? drawnHeight : 0),
@@ -144,6 +166,22 @@ const SquadButton: React.FC<SquadButtonProps> = ({ onClick, title, tokenClassNam
   </button>
 );
 
+// Shared by committed drawings and the stroke in progress.
+const DrawingShape: React.FC<{ drawing: Drawing; shapeRef?: React.Ref<Konva.Line> }> = ({ drawing, shapeRef }) => {
+  const common = {
+    points: drawing.points,
+    stroke: drawing.color,
+    strokeWidth: drawing.strokeWidth,
+    lineCap: 'round' as const,
+    lineJoin: 'round' as const,
+  };
+  return drawing.tool === ToolMode.ARROW ? (
+    <Arrow ref={shapeRef as React.Ref<Konva.Arrow>} {...common} fill={drawing.color} pointerLength={15} pointerWidth={15} tension={0} />
+  ) : (
+    <Line ref={shapeRef} {...common} tension={0.5} />
+  );
+};
+
 const Separator: React.FC<{ className?: string }> = ({ className = '' }) => (
   <div className={`w-px h-7 sm:h-8 shrink-0 bg-border ${className}`} />
 );
@@ -162,6 +200,9 @@ const App: React.FC = () => {
   const [homeCount, setHomeCount] = useState(1);
   const [awayCount, setAwayCount] = useState(1);
   const [isTrashActive, setIsTrashActive] = useState(false);
+  const [isDraggingItem, setIsDraggingItem] = useState(false);
+  // Mounts the in-progress stroke; its live points are in strokeRef.
+  const [activeStroke, setActiveStroke] = useState<Drawing | null>(null);
   const [isFormationModalOpen, setIsFormationModalOpen] = useState(false);
   // Overflow sheet is a persistent toggle, not a dismiss-on-action popover, so
   // undo/colors stay one tap away while drawing.
@@ -176,8 +217,8 @@ const App: React.FC = () => {
   });
 
   // --- History State ---
-  const [history, setHistory] = useState<{ items: BoardItem[], drawings: Drawing[] }[]>([
-    { items: [], drawings: [] }
+  const [history, setHistory] = useState<Snapshot[]>([
+    { items: [], drawings: [], homeCount: 1, awayCount: 1 }
   ]);
   const [historyStep, setHistoryStep] = useState(0);
 
@@ -185,8 +226,8 @@ const App: React.FC = () => {
   const stageRef = useRef<Konva.Stage>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const boardGroupRef = useRef<Konva.Group>(null);
-  const isDrawing = useRef(false);
-  const currentLineId = useRef<string | null>(null);
+  const strokeRef = useRef<Drawing | null>(null);
+  const strokeNodeRef = useRef<Konva.Line>(null);
 
   // --- Theme ---
   // Side effects (DOM mutation + persistence) live here, not inside the
@@ -222,33 +263,39 @@ const App: React.FC = () => {
   }, []);
 
   // --- History Logic ---
-  const addToHistory = (newItems: BoardItem[], newDrawings: Drawing[]) => {
+  // Pass `counts` when the same action also changes the jersey counters.
+  const addToHistory = (
+    newItems: BoardItem[],
+    newDrawings: Drawing[],
+    counts: { homeCount: number; awayCount: number } = { homeCount, awayCount }
+  ) => {
     const newHistory = history.slice(0, historyStep + 1);
-    newHistory.push({ items: newItems, drawings: newDrawings });
+    newHistory.push({ items: newItems, drawings: newDrawings, ...counts });
     setHistory(newHistory);
     setHistoryStep(newHistory.length - 1);
   };
 
+  const restore = (step: number) => {
+    const snapshot = history[step];
+    setItems(snapshot.items);
+    setDrawings(snapshot.drawings);
+    setHomeCount(snapshot.homeCount);
+    setAwayCount(snapshot.awayCount);
+    setHistoryStep(step);
+  };
+
   const handleUndo = () => {
     if (historyStep === 0) return;
-    const prevStep = historyStep - 1;
-    const content = history[prevStep];
-    setItems(content.items);
-    setDrawings(content.drawings);
-    setHistoryStep(prevStep);
+    restore(historyStep - 1);
   };
 
   const handleRedo = () => {
     if (historyStep === history.length - 1) return;
-    const nextStep = historyStep + 1;
-    const content = history[nextStep];
-    setItems(content.items);
-    setDrawings(content.drawings);
-    setHistoryStep(nextStep);
+    restore(historyStep + 1);
   };
 
   // --- Board fit ---
-  const { safeScale, boardRotation, boardX, boardY } = computeBoardLayout(
+  const { safeScale, boardRotation, boardX, boardY, drawnRight, drawnBottom } = computeBoardLayout(
     containerSize.width,
     containerSize.height
   );
@@ -257,6 +304,9 @@ const App: React.FC = () => {
   const trashSize = isCompact ? TRASH_SIZE_COMPACT : TRASH_SIZE;
   const trashX = containerSize.width - trashSize - 20;
   const trashY = containerSize.height - trashSize - 20;
+  // Where there's no spare room beside the pitch, only show the trash while
+  // something is being dragged, so it doesn't sit on top of a corner.
+  const trashCoversPitch = trashX < drawnRight && trashY < drawnBottom;
 
   // --- Helpers ---
   const generateId = () => crypto.randomUUID();
@@ -283,14 +333,17 @@ const App: React.FC = () => {
 
   const addItem = (type: ItemType) => {
     let number: number | undefined;
+    const counts = { homeCount, awayCount };
 
     if (type === ItemType.HOME_PLAYER) {
       number = homeCount;
-      setHomeCount(prev => prev < 99 ? prev + 1 : 1);
+      counts.homeCount = homeCount < 99 ? homeCount + 1 : 1;
     } else if (type === ItemType.AWAY_PLAYER) {
       number = awayCount;
-      setAwayCount(prev => prev < 99 ? prev + 1 : 1);
+      counts.awayCount = awayCount < 99 ? awayCount + 1 : 1;
     }
+    setHomeCount(counts.homeCount);
+    setAwayCount(counts.awayCount);
 
     const newItem: BoardItem = {
       id: generateId(),
@@ -302,8 +355,25 @@ const App: React.FC = () => {
     };
     const newItems = [...items, newItem];
     setItems(newItems);
-    addToHistory(newItems, drawings);
+    addToHistory(newItems, drawings, counts);
     setToolMode(ToolMode.SELECT);
+  };
+
+  const clearDrawings = () => {
+    if (drawings.length === 0) return;
+    setDrawings([]);
+    addToHistory(items, []);
+  };
+
+  const resetBoard = () => {
+    setItems([]);
+    setDrawings([]);
+    setSelectedId(null);
+    setHomeCount(1);
+    setAwayCount(1);
+    if (items.length > 0 || drawings.length > 0) {
+      addToHistory([], [], { homeCount: 1, awayCount: 1 });
+    }
   };
 
   const applyFormation = (formation: Formation) => {
@@ -313,14 +383,18 @@ const App: React.FC = () => {
     setSelectedId(null);
     setHomeCount(formation.size + 1);
     setAwayCount(formation.size + 1);
-    addToHistory(newItems, []);
+    addToHistory(newItems, [], { homeCount: formation.size + 1, awayCount: formation.size + 1 });
     setIsFormationModalOpen(false);
   };
 
   const handleDragEnd = (id: string, e: Konva.KonvaEventObject<DragEvent>) => {
+    setIsDraggingItem(false);
+
     // Trash Check: Need Absolute Position because Trash is in Screen Space
     if (isOverTrash(e.target.getAbsolutePosition())) {
-      setItems(items.filter(i => i.id !== id));
+      const remaining = items.filter(i => i.id !== id);
+      setItems(remaining);
+      addToHistory(remaining, drawings);
       if (selectedId === id) setSelectedId(null);
       setIsTrashActive(false);
       return;
@@ -336,7 +410,6 @@ const App: React.FC = () => {
           ...item,
           x: e.target.x(),
           y: e.target.y(),
-          rotation: e.target.rotation(),
         };
       }
       return item;
@@ -380,59 +453,59 @@ const App: React.FC = () => {
     if (toolMode === ToolMode.SELECT) return;
 
     // Start drawing
-    isDrawing.current = true;
     const pos = getVirtualPoint(stage);
     if (!pos) return;
 
-    const id = generateId();
-    currentLineId.current = id;
-
-    const newDrawing: Drawing = {
-      id,
+    const stroke: Drawing = {
+      id: generateId(),
       tool: toolMode as ToolMode.PEN | ToolMode.ARROW,
       points: [pos.x, pos.y],
       color: drawingColor,
       strokeWidth: 4, // Slightly thicker for visibility
     };
 
-    setDrawings([...drawings, newDrawing]);
+    strokeRef.current = stroke;
+    setActiveStroke(stroke);
   };
 
+  // Runs on every touchmove, so it updates the Konva node directly instead of
+  // going through React state, which would re-render every player each time.
+  // handleStageMouseUp commits the finished stroke.
   const handleStageMouseMove = (e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
-    if (!isDrawing.current || !currentLineId.current) return;
+    const stroke = strokeRef.current;
+    if (!stroke) return;
 
     const stage = e.target.getStage();
     if (!stage) return;
     const point = getVirtualPoint(stage);
     if (!point) return;
 
-    setDrawings((prevDrawings) =>
-      prevDrawings.map((layer) => {
-        if (layer.id !== currentLineId.current) return layer;
-
-        if (layer.tool === ToolMode.ARROW) {
-          // For arrow, we only keep start point and update end point
-          return { ...layer, points: [layer.points[0], layer.points[1], point.x, point.y] };
-        }
-
-        // For pen, append -- but drop points too close to the previous one, so a
-        // touch stroke doesn't accumulate hundreds of redundant vertices.
-        const last = layer.points.length;
-        const dx = point.x - layer.points[last - 2];
-        const dy = point.y - layer.points[last - 1];
-        if (dx * dx + dy * dy < MIN_POINT_DISTANCE * MIN_POINT_DISTANCE) return layer;
-
-        return { ...layer, points: [...layer.points, point.x, point.y] };
-      })
-    );
+    const { points } = stroke;
+    if (stroke.tool === ToolMode.ARROW) {
+      // For arrow, we only keep start point and update end point
+      stroke.points = [points[0], points[1], point.x, point.y];
+    } else {
+      // For pen, append -- but drop points too close to the previous one, so a
+      // touch stroke doesn't accumulate hundreds of redundant vertices.
+      const dx = point.x - points[points.length - 2];
+      const dy = point.y - points[points.length - 1];
+      if (dx * dx + dy * dy < MIN_POINT_DISTANCE * MIN_POINT_DISTANCE) return;
+      stroke.points = [...points, point.x, point.y];
+    }
+    // Setting an attribute makes Konva schedule its own redraw.
+    strokeNodeRef.current?.points(stroke.points);
   };
 
   const handleStageMouseUp = () => {
-    if (isDrawing.current) {
-      isDrawing.current = false;
-      currentLineId.current = null;
-      addToHistory(items, drawings); // Save state after drawing finishes
-    }
+    const stroke = strokeRef.current;
+    if (!stroke) return;
+    strokeRef.current = null;
+    setActiveStroke(null);
+    if (!isStrokeVisible(stroke)) return;
+
+    const newDrawings = [...drawings, stroke];
+    setDrawings(newDrawings);
+    addToHistory(items, newDrawings);
   };
 
   // --- Toolbar clusters ---
@@ -447,6 +520,12 @@ const App: React.FC = () => {
         <Redo2 size={20} />
       </ToolbarButton>
     </div>
+  );
+
+  const formationsButton = (
+    <ToolbarButton onClick={() => setIsFormationModalOpen(true)} title="Formations">
+      <LayoutTemplate size={20} />
+    </ToolbarButton>
   );
 
   const secondaryControls = (
@@ -466,10 +545,10 @@ const App: React.FC = () => {
       </div>
 
       <div className="flex items-center gap-1">
-        <ToolbarButton onClick={() => setDrawings([])} title="Clear Drawings">
+        <ToolbarButton onClick={clearDrawings} title="Clear Drawings">
           <Eraser size={20} />
         </ToolbarButton>
-        <ToolbarButton onClick={() => { setItems([]); setDrawings([]); setHomeCount(1); setAwayCount(1); }} title="Reset Board">
+        <ToolbarButton onClick={resetBoard} title="Reset Board">
           <RotateCcw size={20} />
         </ToolbarButton>
 
@@ -508,7 +587,9 @@ const App: React.FC = () => {
               This group contains the pitch, players, and drawings.
               It is scaled, positioned and (in portrait) rotated to fit the screen.
           */}
-          <Layer>
+          {/* Not listening mid-stroke: nothing needs hit-testing then, and Konva
+              would otherwise repaint its hidden hit canvas on every touchmove. */}
+          <Layer listening={!activeStroke}>
             <Group
               ref={boardGroupRef}
               x={boardX}
@@ -521,32 +602,12 @@ const App: React.FC = () => {
               <Pitch width={VIRTUAL_WIDTH} height={VIRTUAL_HEIGHT} />
 
               {/* Drawings */}
-              {drawings.map((line) => (
-                line.tool === ToolMode.ARROW ? (
-                  <Arrow
-                    key={line.id}
-                    points={line.points}
-                    stroke={line.color}
-                    strokeWidth={line.strokeWidth}
-                    fill={line.color}
-                    pointerLength={15}
-                    pointerWidth={15}
-                    tension={0}
-                    lineCap="round"
-                    lineJoin="round"
-                  />
-                ) : (
-                  <Line
-                    key={line.id}
-                    points={line.points}
-                    stroke={line.color}
-                    strokeWidth={line.strokeWidth}
-                    tension={0.5}
-                    lineCap="round"
-                    lineJoin="round"
-                  />
-                )
+              {drawings.map((drawing) => (
+                <DrawingShape key={drawing.id} drawing={drawing} />
               ))}
+              {activeStroke && (
+                <DrawingShape key={activeStroke.id} drawing={activeStroke} shapeRef={strokeNodeRef} />
+              )}
 
               {/* Players */}
               {items.map((item) => (
@@ -559,6 +620,7 @@ const App: React.FC = () => {
                       setSelectedId(item.id);
                     }
                   }}
+                  onDragStart={() => setIsDraggingItem(true)}
                   onDragEnd={(e) => handleDragEnd(item.id, e)}
                   onDragMove={handleDragMove}
                   onRotateEnd={handleRotateEnd}
@@ -572,13 +634,15 @@ const App: React.FC = () => {
 
           {/* UI Layer (Unscaled, Screen Coordinates) */}
           <Layer>
-            <TrashZone
-              x={trashX}
-              y={trashY}
-              width={trashSize}
-              height={trashSize}
-              isActive={isTrashActive}
-            />
+            {(isDraggingItem || !trashCoversPitch) && (
+              <TrashZone
+                x={trashX}
+                y={trashY}
+                width={trashSize}
+                height={trashSize}
+                isActive={isTrashActive}
+              />
+            )}
           </Layer>
 
         </Stage>
@@ -597,13 +661,14 @@ const App: React.FC = () => {
       {/* --- Bottom chrome (thumb zone). A flex sibling rather than an overlay,
               so the canvas above is never covered and re-fits automatically when
               the sheet opens. --- */}
-      <div className="shrink-0 flex flex-col items-center gap-2 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <div className="shrink-0 flex flex-col items-center gap-2 px-1 min-[360px]:px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
 
         {/* Overflow sheet: everything that doesn't fit the primary bar. */}
         {isSheetOpen && (
           <div className="lg:hidden flex flex-wrap items-center justify-center gap-2 px-3 py-2 bg-surface/90 backdrop-blur-xl border border-border rounded-lg shadow-2xl shadow-black/50">
             {/* Undo/redo is in the bar itself from sm up. */}
             <div className="sm:hidden">{undoRedoControls}</div>
+            <div className="min-[360px]:hidden">{formationsButton}</div>
             {secondaryControls}
           </div>
         )}
@@ -664,12 +729,10 @@ const App: React.FC = () => {
             </ToolbarButton>
           </div>
 
-          <Separator />
+          <Separator className="max-[359px]:hidden" />
 
-          {/* Formations */}
-          <ToolbarButton onClick={() => setIsFormationModalOpen(true)} title="Formations">
-            <LayoutTemplate size={20} />
-          </ToolbarButton>
+          {/* Formations: in the overflow sheet on phones too narrow for it here */}
+          <div className="max-[359px]:hidden">{formationsButton}</div>
 
           {/* Undo/redo: bar from sm up, overflow sheet below that */}
           <div className="hidden sm:flex items-center">
