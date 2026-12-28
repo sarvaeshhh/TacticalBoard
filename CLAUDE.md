@@ -35,6 +35,8 @@ When adding new interactive canvas elements, decide up front whether their state
 
 `App.tsx` holds all state (`items: BoardItem[]`, `drawings: Drawing[]`, `selectedId`, `toolMode`, etc.) — there is no external state library or context. Undo/redo is implemented as a manual snapshot stack (`history` / `historyStep` in `App.tsx`): every mutating action (add item, drag end, finish a drawing stroke) calls `addToHistory(items, drawings)` to push a full snapshot. When adding a new mutation, remember to call `addToHistory` afterward or it won't be undoable.
 
+The board (items, drawings, jersey counters) is saved to `localStorage` by an effect in `App.tsx` and loaded through `boardStorage.ts`, which validates the stored data. Undo history is not saved. When changing `BoardItem` or `Drawing`, update the validators there too, and bump `VERSION` if old saved boards would no longer be valid.
+
 Drag-to-delete works by comparing a dragged node's **absolute** screen position (`e.target.getAbsolutePosition()`) against the trash zone's screen-space bounds, since the trash icon lives in the unscaled UI layer while the dragged item lives in the scaled virtual-space group.
 
 ### Components

@@ -6,7 +6,8 @@ import { Pitch } from './components/Pitch';
 import { PlayerNode } from './components/PlayerNode';
 import { TrashZone } from './components/TrashZone';
 import { FormationModal } from './components/FormationModal';
-import { BoardItem, ItemType, ToolMode, Drawing } from './types';
+import { BoardItem, BoardSnapshot, ItemType, ToolMode, Drawing } from './types';
+import { loadBoard, saveBoard } from './boardStorage';
 import { Formation, createFormationItems } from './formations';
 import './global.css';
 
@@ -34,15 +35,6 @@ const MIN_POINT_DISTANCE = 4;
 
 // An arrow shorter than its own head is a stray tap, not an arrow.
 const MIN_ARROW_LENGTH = 15;
-
-// One undo step. The jersey counters are part of it so that undoing a reset
-// doesn't start handing out numbers that are already on the pitch.
-interface Snapshot {
-  items: BoardItem[];
-  drawings: Drawing[];
-  homeCount: number;
-  awayCount: number;
-}
 
 export type Theme = 'light' | 'dark';
 const THEME_STORAGE_KEY = 'theme';
@@ -192,13 +184,15 @@ const App: React.FC = () => {
   // this already excludes chrome and the pitch never needs to reserve space).
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
 
-  const [items, setItems] = useState<BoardItem[]>([]);
-  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  // The board saved on this device, read once before the first paint.
+  const [savedBoard] = useState(loadBoard);
+  const [items, setItems] = useState<BoardItem[]>(savedBoard.items);
+  const [drawings, setDrawings] = useState<Drawing[]>(savedBoard.drawings);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [toolMode, setToolMode] = useState<ToolMode>(ToolMode.SELECT);
   const [drawingColor, setDrawingColor] = useState('#fbbf24');
-  const [homeCount, setHomeCount] = useState(1);
-  const [awayCount, setAwayCount] = useState(1);
+  const [homeCount, setHomeCount] = useState(savedBoard.homeCount);
+  const [awayCount, setAwayCount] = useState(savedBoard.awayCount);
   const [isTrashActive, setIsTrashActive] = useState(false);
   const [isDraggingItem, setIsDraggingItem] = useState(false);
   // Mounts the in-progress stroke; its live points are in strokeRef.
@@ -217,9 +211,7 @@ const App: React.FC = () => {
   });
 
   // --- History State ---
-  const [history, setHistory] = useState<Snapshot[]>([
-    { items: [], drawings: [], homeCount: 1, awayCount: 1 }
-  ]);
+  const [history, setHistory] = useState<BoardSnapshot[]>([savedBoard]);
   const [historyStep, setHistoryStep] = useState(0);
 
   // --- Refs ---
@@ -245,6 +237,25 @@ const App: React.FC = () => {
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
+
+  // --- Board saving ---
+  // Gestures only reach state on release, so this runs once per finished action.
+  // It saves state rather than the history step, because resetting an already
+  // empty board changes the counters without adding a step. Opening the app
+  // writes nothing, so an idle second tab can't overwrite a newer board.
+  const lastSavedRef = useRef<BoardSnapshot>(savedBoard);
+  useEffect(() => {
+    const last = lastSavedRef.current;
+    if (
+      last.items === items &&
+      last.drawings === drawings &&
+      last.homeCount === homeCount &&
+      last.awayCount === awayCount
+    ) return;
+    const board = { items, drawings, homeCount, awayCount };
+    lastSavedRef.current = board;
+    saveBoard(board);
+  }, [items, drawings, homeCount, awayCount]);
 
   // --- Responsive Logic ---
   // ResizeObserver rather than a window resize listener: the canvas also

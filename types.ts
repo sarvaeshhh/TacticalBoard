@@ -27,6 +27,16 @@ export interface Drawing {
   strokeWidth: number;
 }
 
+// Everything that makes up a board: one undo step, and what is saved on the
+// device. The jersey counters are included so that undoing a reset (or
+// reloading) doesn't hand out numbers that are already on the pitch.
+export interface BoardSnapshot {
+  items: BoardItem[];
+  drawings: Drawing[];
+  homeCount: number;
+  awayCount: number;
+}
+
 export interface StageSize {
   width: number;
   height: number;
