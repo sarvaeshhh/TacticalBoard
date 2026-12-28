@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Stage, Layer, Line, Arrow, Group } from 'react-konva';
 import Konva from 'konva';
-import { MousePointer2, Pen, Move, RotateCcw, Eraser, Undo2, Redo2, LayoutTemplate, Sun, Moon, MoreHorizontal } from 'lucide-react';
+import { MousePointer2, Pen, Move, RotateCcw, Eraser, Undo2, Redo2, LayoutTemplate, Sun, Moon, MoreHorizontal, ChevronDown, ChevronUp } from 'lucide-react';
 import { Pitch } from './components/Pitch';
 import { PlayerNode, MIN_TOUCH_RADIUS } from './components/PlayerNode';
 import { TrashZone } from './components/TrashZone';
@@ -89,8 +89,6 @@ export function computeBoardLayout(containerWidth: number, containerHeight: numb
   return {
     rotated,
     safeScale,
-    drawnRight: (containerWidth + drawnWidth) / 2,
-    drawnBottom: (containerHeight + drawnHeight) / 2,
     boardRotation: rotated ? -90 : 0,
     boardX: (containerWidth - drawnWidth) / 2,
     boardY: (containerHeight - drawnHeight) / 2 + (rotated ? drawnHeight : 0),
@@ -201,6 +199,8 @@ const App: React.FC = () => {
   // Overflow sheet is a persistent toggle, not a dismiss-on-action popover, so
   // undo/colors stay one tap away while drawing.
   const [isSheetOpen, setIsSheetOpen] = useState(false);
+  // Below lg only: hides the whole bottom chrome so the pitch gets its space.
+  const [isToolbarHidden, setIsToolbarHidden] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => {
     const initial = resolveInitialTheme();
     // Set synchronously during the initial render, before any child mounts
@@ -306,7 +306,7 @@ const App: React.FC = () => {
   };
 
   // --- Board fit ---
-  const { safeScale, boardRotation, boardX, boardY, drawnRight, drawnBottom } = computeBoardLayout(
+  const { safeScale, boardRotation, boardX, boardY } = computeBoardLayout(
     containerSize.width,
     containerSize.height
   );
@@ -315,9 +315,6 @@ const App: React.FC = () => {
   const trashSize = isCompact ? TRASH_SIZE_COMPACT : TRASH_SIZE;
   const trashX = containerSize.width - trashSize - 20;
   const trashY = containerSize.height - trashSize - 20;
-  // Where there's no spare room beside the pitch, only show the trash while
-  // there is something to delete, so it doesn't sit on top of a corner.
-  const trashCoversPitch = trashX < drawnRight && trashY < drawnBottom;
 
   // --- Helpers ---
   const generateId = () => crypto.randomUUID();
@@ -355,7 +352,9 @@ const App: React.FC = () => {
       : { x: boardX + y * safeScale, y: boardY - x * safeScale };
     return isOverTrash(screenPos, MIN_TOUCH_RADIUS);
   };
-  const showTrash = isDraggingItem || !trashCoversPitch || (!!selectedItem && !isSelectedUnderTrash());
+  // Only shown while there is something to delete, so it never looks tappable
+  // when a tap would do nothing.
+  const showTrash = isDraggingItem || (!!selectedItem && !isSelectedUnderTrash());
 
   const deleteItem = (id: string) => {
     const remaining = items.filter(i => i.id !== id);
@@ -390,6 +389,8 @@ const App: React.FC = () => {
     setItems(newItems);
     addToHistory(newItems, drawings, counts);
     setToolMode(ToolMode.SELECT);
+    // Selected straight away, so a player added by mistake is one tap to delete.
+    setSelectedId(newItem.id);
   };
 
   const clearDrawings = () => {
@@ -684,16 +685,29 @@ const App: React.FC = () => {
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-4">
             <div className="max-w-[min(90%,22rem)] bg-surface/80 text-text-primary p-4 rounded-lg backdrop-blur-md border border-border shadow-2xl">
               <p className="text-center font-display font-bold text-base sm:text-lg">Add players to begin</p>
-              <p className="text-center text-xs sm:text-sm text-text-secondary mt-2">Tap Home, Away, or Ball below — or open Formations for an instant lineup.</p>
+              <p className="text-center text-xs sm:text-sm text-text-secondary mt-2">{isToolbarHidden && <span className="lg:hidden">Show the toolbar, then: </span>}Tap Home, Away, or Ball below — or open Formations for an instant lineup.</p>
             </div>
           </div>
         )}
+
+        {/* Floats over the canvas because the bar has no spare width on a 390px
+            phone, and it has to stay reachable once the bar is gone. */}
+        <button
+          onClick={() => setIsToolbarHidden(prev => !prev)}
+          title={isToolbarHidden ? 'Show toolbar' : 'Hide toolbar'}
+          aria-label={isToolbarHidden ? 'Show toolbar' : 'Hide toolbar'}
+          className="lg:hidden absolute left-2 bottom-2 w-10 h-10 flex items-center justify-center rounded-md bg-surface/80 border border-border text-text-secondary hover:text-text-primary"
+        >
+          {isToolbarHidden ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+        </button>
       </div>
 
       {/* --- Bottom chrome (thumb zone). A flex sibling rather than an overlay,
               so the canvas above is never covered and re-fits automatically when
-              the sheet opens. --- */}
-      <div className="shrink-0 flex flex-col items-center gap-2 px-1 min-[360px]:px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+              the sheet opens or the bar is hidden. --- */}
+      {/* With the bar hidden, still keep the canvas clear of the home indicator. */}
+      {isToolbarHidden && <div className="lg:hidden shrink-0 h-[env(safe-area-inset-bottom)]" />}
+      <div className={`shrink-0 flex flex-col items-center gap-2 px-1 min-[360px]:px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${isToolbarHidden ? 'max-lg:hidden' : ''}`}>
 
         {/* Overflow sheet: everything that doesn't fit the primary bar. */}
         {isSheetOpen && (
