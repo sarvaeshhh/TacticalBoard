@@ -3,7 +3,7 @@ import { Stage, Layer, Line, Arrow, Group } from 'react-konva';
 import Konva from 'konva';
 import { MousePointer2, Pen, Move, RotateCcw, Eraser, Undo2, Redo2, LayoutTemplate, Sun, Moon, MoreHorizontal } from 'lucide-react';
 import { Pitch } from './components/Pitch';
-import { PlayerNode } from './components/PlayerNode';
+import { PlayerNode, MIN_TOUCH_RADIUS } from './components/PlayerNode';
 import { TrashZone } from './components/TrashZone';
 import { FormationModal } from './components/FormationModal';
 import { BoardItem, BoardSnapshot, ItemType, ToolMode, Drawing } from './types';
@@ -316,7 +316,7 @@ const App: React.FC = () => {
   const trashX = containerSize.width - trashSize - 20;
   const trashY = containerSize.height - trashSize - 20;
   // Where there's no spare room beside the pitch, only show the trash while
-  // something is being dragged, so it doesn't sit on top of a corner.
+  // there is something to delete, so it doesn't sit on top of a corner.
   const trashCoversPitch = trashX < drawnRight && trashY < drawnBottom;
 
   // --- Helpers ---
@@ -334,12 +334,34 @@ const App: React.FC = () => {
   };
 
   // Trash lives in the unscaled UI layer, so this test is in screen space.
-  const isOverTrash = (absPos: { x: number; y: number }) => {
-    const buffer = trashSize / 2;
+  // The default buffer makes the trash an easy drop target.
+  const isOverTrash = (absPos: { x: number; y: number }, buffer = trashSize / 2) => {
     return (
       absPos.x > trashX - buffer && absPos.x < trashX + trashSize + buffer &&
       absPos.y > trashY - buffer && absPos.y < trashY + trashSize + buffer
     );
+  };
+
+  // A selected player can also be deleted by tapping the trash.
+  const selectedItem = toolMode === ToolMode.SELECT ? items.find(i => i.id === selectedId) : undefined;
+
+  // If the selected player is itself under the trash, showing it would hide the
+  // player, and a second tap on the player would delete it.
+  const isSelectedUnderTrash = () => {
+    if (!selectedItem) return false;
+    const { x, y } = selectedItem;
+    const screenPos = boardRotation === 0
+      ? { x: boardX + x * safeScale, y: boardY + y * safeScale }
+      : { x: boardX + y * safeScale, y: boardY - x * safeScale };
+    return isOverTrash(screenPos, MIN_TOUCH_RADIUS);
+  };
+  const showTrash = isDraggingItem || !trashCoversPitch || (!!selectedItem && !isSelectedUnderTrash());
+
+  const deleteItem = (id: string) => {
+    const remaining = items.filter(i => i.id !== id);
+    setItems(remaining);
+    addToHistory(remaining, drawings);
+    if (selectedId === id) setSelectedId(null);
   };
 
   const addItem = (type: ItemType) => {
@@ -403,10 +425,7 @@ const App: React.FC = () => {
 
     // Trash Check: Need Absolute Position because Trash is in Screen Space
     if (isOverTrash(e.target.getAbsolutePosition())) {
-      const remaining = items.filter(i => i.id !== id);
-      setItems(remaining);
-      addToHistory(remaining, drawings);
-      if (selectedId === id) setSelectedId(null);
+      deleteItem(id);
       setIsTrashActive(false);
       return;
     }
@@ -645,13 +664,15 @@ const App: React.FC = () => {
 
           {/* UI Layer (Unscaled, Screen Coordinates) */}
           <Layer>
-            {(isDraggingItem || !trashCoversPitch) && (
+            {showTrash && (
               <TrashZone
                 x={trashX}
                 y={trashY}
                 width={trashSize}
                 height={trashSize}
                 isActive={isTrashActive}
+                canTap={!!selectedItem}
+                onTap={() => selectedItem && deleteItem(selectedItem.id)}
               />
             )}
           </Layer>

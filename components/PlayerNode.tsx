@@ -5,7 +5,7 @@ import { BoardItem, ItemType, ToolMode } from '../types';
 
 // Screen-space touch minimum (44px diameter). A player is only 20 virtual units
 // across, which at phone scale renders ~23px -- far too small to grab.
-const MIN_TOUCH_RADIUS = 22;
+export const MIN_TOUCH_RADIUS = 22;
 
 interface PlayerNodeProps {
   item: BoardItem;
